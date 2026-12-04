@@ -317,7 +317,7 @@ renderPageStart(array(
 ));
 
 $messages = array();
-$maxRoadbookCaches = 50;
+$maxRoadbookCaches = 250;
 $processedCaches = array();
 $uploadedFileTitle = '';
 
@@ -338,10 +338,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['fileToUpload'])) {
     if ($xml === false || strtolower($xml->getName()) !== 'gpx') {
       $messages[] = 'The uploaded file did not parse as a valid GPX document.';
     } else {
-      $processedCaches = gpxRoadbookParseGpxNode($xml, $maxRoadbookCaches);
-      if (count($processedCaches) === 0) {
+      $parsedCaches = gpxRoadbookParseGpxNode($xml, $maxRoadbookCaches + 1);
+      if (count($parsedCaches) > $maxRoadbookCaches) {
+        $messages[] = 'This GPX contains more than ' . $maxRoadbookCaches . ' geocaches. CacheAtlas supports up to ' . $maxRoadbookCaches . ' caches per upload; split the GPX into smaller files and try again.';
+      } elseif (count($parsedCaches) === 0) {
         $messages[] = 'No geocache waypoints were found in the uploaded GPX file.';
       } else {
+        $processedCaches = $parsedCaches;
         $clusterCount = count(gpxRoadbookClusterCaches($processedCaches, 3, 7));
         $messages[] = 'CacheAtlas ready. Showing ' . count($processedCaches) . ' cache' . (count($processedCaches) === 1 ? '' : 's') . ' across ' . $clusterCount . ' clustered map page' . ($clusterCount === 1 ? '' : 's') . '.';
       }
