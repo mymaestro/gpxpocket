@@ -134,6 +134,37 @@ $extraHeadHtml = <<<'HTML'
       font-weight: 700;
     }
 
+    .roadbook-overview-annotations {
+      position: absolute;
+      z-index: 5;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .roadbook-overview-leader {
+      stroke: #111;
+      stroke-width: 1.5;
+      vector-effect: non-scaling-stroke;
+    }
+
+    .roadbook-overview-label rect {
+      fill: rgba(255, 255, 255, 0.96);
+      stroke: #111;
+      stroke-width: 1.5;
+      vector-effect: non-scaling-stroke;
+    }
+
+    .roadbook-overview-label text {
+      fill: #111;
+      font-size: 15px;
+      font-weight: 700;
+      text-anchor: middle;
+      dominant-baseline: central;
+    }
+
     .roadbook-cache-list {
       flex: 1 1 0;
       min-width: 0;
@@ -317,7 +348,7 @@ renderPageStart(array(
 ));
 
 $messages = array();
-$maxRoadbookCaches = 250;
+$maxRoadbookCaches = 100;
 $processedCaches = array();
 $uploadedFileTitle = '';
 
@@ -437,10 +468,37 @@ if (empty($processedCaches)) {
 } else {
   $clusters = gpxRoadbookClusterCaches($processedCaches, 3, 7);
   $roadbookMapConfigs = array();
+  $overviewBounds = gpxRoadbookComputeClusterBounds($processedCaches);
+
+  $roadbookMapConfigs[] = array(
+    'id' => 'roadbook-overview-map',
+    'bounds' => array(
+      array((float)$overviewBounds['minLat'], (float)$overviewBounds['minLon']),
+      array((float)$overviewBounds['maxLat'], (float)$overviewBounds['maxLon']),
+    ),
+    'markers' => array(),
+    'showRoute' => false,
+    'isOverview' => true,
+  );
+  echo '  <article class="roadbook-page">
+          <div class="roadbook-page-header">
+            <span>CacheAtlas overview - page 1 / ' . (count($clusters) + 1) . '</span>
+            <span>' . h($uploadedFileTitle) . '</span>
+          </div>
+          <div class="roadbook-layout">
+            <div class="roadbook-map-panel">
+              <div class="roadbook-map" id="roadbook-overview-map" role="img" aria-label="Overview map showing the location of each CacheAtlas detail page">
+                <div class="roadbook-map-message">Loading monochrome vector map…</div>
+                <svg class="roadbook-overview-annotations" aria-hidden="true"></svg>
+              </div>
+            </div>
+          </div>
+        </article>';
 
   foreach ($clusters as $clusterIndex => $cluster) {
     $bounds = gpxRoadbookComputeClusterBounds($cluster);
     $mapId = 'roadbook-map-' . ($clusterIndex + 1);
+    $pageNumber = $clusterIndex + 2;
     $markers = array();
     foreach ($cluster as $cacheIndex => $cache) {
       $markers[] = array(
@@ -456,8 +514,11 @@ if (empty($processedCaches)) {
         array((float)$bounds['maxLat'], (float)$bounds['maxLon']),
       ),
       'markers' => $markers,
+      'showRoute' => true,
+      'isOverview' => false,
+      'pageNumber' => $pageNumber,
     );
-    $pageTitle = 'CacheAtlas page ' . ($clusterIndex + 1) . ' / ' . count($clusters);
+    $pageTitle = 'CacheAtlas page ' . $pageNumber . ' / ' . (count($clusters) + 1);
 
     echo '  <article class="roadbook-page">
             <div class="roadbook-page-header">
@@ -736,6 +797,275 @@ if (empty($processedCaches)) {
       }
 
       function initializeMaps(maplibregl) {
+        var overviewMap = null;
+        var overviewMapElement = null;
+        var overviewSvg = null;
+        var overviewHadError = false;
+        var overviewSourceReady = false;
+        var overviewInitialIdle = false;
+        var overviewFitStarted = false;
+        var overviewPageFeatures = {};
+        var overviewPagesReady = 0;
+        var detailPageCount = mapConfigs.filter(function (config) {
+          return !config.isOverview;
+        }).length;
+        var overviewSourceId = "cacheatlas-page-extents";
+
+        function getOverviewFeatureCollection() {
+          var pageNumbers = Object.keys(overviewPageFeatures).map(Number).sort(function (a, b) {
+            return a - b;
+          });
+          return {
+            type: "FeatureCollection",
+            features: pageNumbers.map(function (pageNumber) {
+              return overviewPageFeatures[pageNumber];
+            })
+          };
+        }
+
+        function renderOverviewAnnotations() {
+          if (!overviewMap || !overviewSvg) {
+            return;
+          }
+
+          var width = overviewMap.getContainer().clientWidth;
+          var height = overviewMap.getContainer().clientHeight;
+          if (width <= 0 || height <= 0) {
+            return;
+          }
+
+          overviewSvg.setAttribute("viewBox", "0 0 " + width + " " + height);
+          while (overviewSvg.firstChild) {
+            overviewSvg.removeChild(overviewSvg.firstChild);
+          }
+
+          var svgNamespace = "http://www.w3.org/2000/svg";
+          var labelWidth = 42;
+          var labelHeight = 34;
+          var labelGap = 5;
+          var features = getOverviewFeatureCollection().features;
+          var placedLabels = [];
+          var candidates = [];
+          var minX = labelWidth / 2 + 8;
+          var maxX = width - labelWidth / 2 - 8;
+          var minY = labelHeight / 2 + 8;
+          var maxY = height - labelHeight / 2 - 42;
+
+          for (var candidateY = minY; candidateY <= maxY; candidateY += 18) {
+            for (var candidateX = minX; candidateX <= maxX; candidateX += 22) {
+              if (candidateY > height - 42 && (candidateX < 100 || candidateX > width - 160)) {
+                continue;
+              }
+              candidates.push({ x: candidateX, y: candidateY });
+            }
+          }
+
+          function labelOverlaps(candidate) {
+            return placedLabels.some(function (placed) {
+              return candidate.x - labelWidth / 2 < placed.right + labelGap
+                && candidate.x + labelWidth / 2 > placed.left - labelGap
+                && candidate.y - labelHeight / 2 < placed.bottom + labelGap
+                && candidate.y + labelHeight / 2 > placed.top - labelGap;
+            });
+          }
+
+          function labelFitsRectangle(candidate, rectangle) {
+            return candidate.x - labelWidth / 2 >= rectangle.left + labelGap
+              && candidate.x + labelWidth / 2 <= rectangle.right - labelGap
+              && candidate.y - labelHeight / 2 >= rectangle.top + labelGap
+              && candidate.y + labelHeight / 2 <= rectangle.bottom - labelGap;
+          }
+
+          function labelIsClearOfRectangle(candidate, rectangle) {
+            return candidate.x + labelWidth / 2 < rectangle.left - labelGap
+              || candidate.x - labelWidth / 2 > rectangle.right + labelGap
+              || candidate.y + labelHeight / 2 < rectangle.top - labelGap
+              || candidate.y - labelHeight / 2 > rectangle.bottom + labelGap;
+          }
+
+          features.forEach(function (feature) {
+            var pageBounds = feature.properties;
+            var northwest = overviewMap.project([pageBounds.west, pageBounds.north]);
+            var southeast = overviewMap.project([pageBounds.east, pageBounds.south]);
+            var rectangle = {
+              left: Math.min(northwest.x, southeast.x),
+              right: Math.max(northwest.x, southeast.x),
+              top: Math.min(northwest.y, southeast.y),
+              bottom: Math.max(northwest.y, southeast.y)
+            };
+            var anchor = overviewMap.project([
+              (pageBounds.west + pageBounds.east) / 2,
+              (pageBounds.south + pageBounds.north) / 2
+            ]);
+            var sortedCandidates = candidates.slice().sort(function (first, second) {
+              var firstDistance = Math.pow(first.x - anchor.x, 2) + Math.pow(first.y - anchor.y, 2);
+              var secondDistance = Math.pow(second.x - anchor.x, 2) + Math.pow(second.y - anchor.y, 2);
+              return firstDistance - secondDistance;
+            });
+            var labelPosition = null;
+            function canPlaceLabel(candidate) {
+              return !labelOverlaps(candidate)
+                && (labelFitsRectangle(candidate, rectangle) || labelIsClearOfRectangle(candidate, rectangle));
+            }
+
+            if (anchor.x >= minX && anchor.x <= maxX && anchor.y >= minY && anchor.y <= maxY && canPlaceLabel(anchor)) {
+              labelPosition = anchor;
+            } else {
+              for (var candidateIndex = 0; candidateIndex < sortedCandidates.length; candidateIndex++) {
+                if (canPlaceLabel(sortedCandidates[candidateIndex])) {
+                  labelPosition = sortedCandidates[candidateIndex];
+                  break;
+                }
+              }
+            }
+
+            if (!labelPosition) {
+              return;
+            }
+
+            var label = {
+              left: labelPosition.x - labelWidth / 2,
+              right: labelPosition.x + labelWidth / 2,
+              top: labelPosition.y - labelHeight / 2,
+              bottom: labelPosition.y + labelHeight / 2
+            };
+            var labelIsInsideRectangle = labelFitsRectangle(labelPosition, rectangle);
+
+            if (!labelIsInsideRectangle) {
+              var edgeX = Math.max(rectangle.left, Math.min(rectangle.right, labelPosition.x));
+              var edgeY = Math.max(rectangle.top, Math.min(rectangle.bottom, labelPosition.y));
+              var labelEdgeX = Math.max(label.left, Math.min(label.right, edgeX));
+              var labelEdgeY = Math.max(label.top, Math.min(label.bottom, edgeY));
+              var leader = document.createElementNS(svgNamespace, "line");
+              leader.setAttribute("class", "roadbook-overview-leader");
+              leader.setAttribute("x1", edgeX);
+              leader.setAttribute("y1", edgeY);
+              leader.setAttribute("x2", labelEdgeX);
+              leader.setAttribute("y2", labelEdgeY);
+              overviewSvg.appendChild(leader);
+            }
+
+            var labelGroup = document.createElementNS(svgNamespace, "g");
+            labelGroup.setAttribute("class", "roadbook-overview-label");
+            var labelBox = document.createElementNS(svgNamespace, "rect");
+            labelBox.setAttribute("x", label.left);
+            labelBox.setAttribute("y", label.top);
+            labelBox.setAttribute("width", labelWidth);
+            labelBox.setAttribute("height", labelHeight);
+            labelBox.setAttribute("rx", "4");
+            var labelText = document.createElementNS(svgNamespace, "text");
+            labelText.setAttribute("x", labelPosition.x);
+            labelText.setAttribute("y", labelPosition.y);
+            labelText.textContent = String(pageBounds.pageNumber);
+            labelGroup.appendChild(labelBox);
+            labelGroup.appendChild(labelText);
+            overviewSvg.appendChild(labelGroup);
+            placedLabels.push(label);
+          });
+        }
+
+        function updateOverviewSource() {
+          if (!overviewSourceReady) {
+            return;
+          }
+          overviewMap.getSource(overviewSourceId).setData(getOverviewFeatureCollection());
+          renderOverviewAnnotations();
+        }
+
+        function fitOverviewToPageExtents() {
+          if (!overviewMap || !overviewSourceReady || !overviewInitialIdle || overviewFitStarted || overviewPagesReady !== detailPageCount) {
+            return;
+          }
+
+          var features = getOverviewFeatureCollection().features;
+          if (features.length === 0) {
+            return;
+          }
+
+          overviewFitStarted = true;
+          var west = Infinity;
+          var south = Infinity;
+          var east = -Infinity;
+          var north = -Infinity;
+          features.forEach(function (feature) {
+            west = Math.min(west, feature.properties.west);
+            south = Math.min(south, feature.properties.south);
+            east = Math.max(east, feature.properties.east);
+            north = Math.max(north, feature.properties.north);
+          });
+          overviewMapElement.removeAttribute("data-map-ready");
+          overviewMap.fitBounds([[west, south], [east, north]], {
+            padding: 48,
+            maxZoom: 16,
+            duration: 0
+          });
+          overviewMap.once("idle", function () {
+            renderOverviewAnnotations();
+            overviewMapElement.setAttribute("data-map-ready", overviewHadError ? "error" : "true");
+          });
+        }
+
+        function recordPageVisibleBounds(map, pageNumber) {
+          var bounds = map.getBounds();
+          overviewPageFeatures[pageNumber] = {
+            type: "Feature",
+            properties: {
+              pageNumber: pageNumber,
+              west: bounds.getWest(),
+              south: bounds.getSouth(),
+              east: bounds.getEast(),
+              north: bounds.getNorth()
+            },
+            geometry: {
+              type: "Polygon",
+              coordinates: [[
+                [bounds.getWest(), bounds.getSouth()],
+                [bounds.getEast(), bounds.getSouth()],
+                [bounds.getEast(), bounds.getNorth()],
+                [bounds.getWest(), bounds.getNorth()],
+                [bounds.getWest(), bounds.getSouth()]
+              ]]
+            }
+          };
+          overviewPagesReady = Object.keys(overviewPageFeatures).length;
+          if (overviewPagesReady === detailPageCount) {
+            updateOverviewSource();
+            fitOverviewToPageExtents();
+          }
+        }
+
+        function initializeOverviewMap(map) {
+          overviewMap = map;
+          overviewMapElement = map.getContainer();
+          overviewSvg = overviewMapElement.querySelector(".roadbook-overview-annotations");
+          map.addSource(overviewSourceId, {
+            type: "geojson",
+            data: getOverviewFeatureCollection()
+          });
+          map.addLayer({
+            id: "cacheatlas-page-extents-fill",
+            type: "fill",
+            source: overviewSourceId,
+            paint: {
+              "fill-color": "#111111",
+              "fill-opacity": 0.06
+            }
+          }, "place-labels");
+          map.addLayer({
+            id: "cacheatlas-page-extents-outline",
+            type: "line",
+            source: overviewSourceId,
+            paint: {
+              "line-color": "#111111",
+              "line-width": 2
+            }
+          }, "place-labels");
+          overviewSourceReady = true;
+          map.on("moveend", renderOverviewAnnotations);
+          map.on("resize", renderOverviewAnnotations);
+          updateOverviewSource();
+        }
+
         mapConfigs.forEach(function (config) {
         var element = document.getElementById(config.id);
         var message = element.querySelector(".roadbook-map-message");
@@ -756,33 +1086,42 @@ if (empty($processedCaches)) {
 
         map.on("error", function () {
           mapHadError = true;
+          if (config.isOverview) {
+            overviewHadError = true;
+          }
           if (message) {
             message.textContent = "Some vector map data could not be loaded.";
           }
         });
 
         map.on("load", function () {
-          var routeCoordinates = config.markers.map(function (marker) {
-            return [marker.lon, marker.lat];
-          });
-          map.addSource("cacheatlas-route", {
-            type: "geojson",
-            data: {
-              type: "Feature",
-              properties: {},
-              geometry: { type: "LineString", coordinates: routeCoordinates }
-            }
-          });
-          map.addLayer({
-            id: "cacheatlas-route",
-            type: "line",
-            source: "cacheatlas-route",
-            paint: {
-              "line-color": "#555555",
-              "line-width": 1.5,
-              "line-dasharray": [2, 2]
-            }
-          }, "place-labels");
+          if (config.isOverview) {
+            initializeOverviewMap(map);
+          }
+
+          if (config.showRoute) {
+            var routeCoordinates = config.markers.map(function (marker) {
+              return [marker.lon, marker.lat];
+            });
+            map.addSource("cacheatlas-route", {
+              type: "geojson",
+              data: {
+                type: "Feature",
+                properties: {},
+                geometry: { type: "LineString", coordinates: routeCoordinates }
+              }
+            });
+            map.addLayer({
+              id: "cacheatlas-route",
+              type: "line",
+              source: "cacheatlas-route",
+              paint: {
+                "line-color": "#555555",
+                "line-width": 1.5,
+                "line-dasharray": [2, 2]
+              }
+            }, "place-labels");
+          }
 
           config.markers.forEach(function (marker) {
             var markerElement = document.createElement("div");
@@ -806,7 +1145,13 @@ if (empty($processedCaches)) {
             duration: 0
           });
           map.once("idle", function () {
-            element.setAttribute("data-map-ready", mapHadError ? "error" : "true");
+            if (config.isOverview) {
+              overviewInitialIdle = true;
+              fitOverviewToPageExtents();
+            } else {
+              recordPageVisibleBounds(map, config.pageNumber);
+              element.setAttribute("data-map-ready", mapHadError ? "error" : "true");
+            }
             if (message && !mapHadError) {
               message.remove();
             }
