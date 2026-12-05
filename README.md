@@ -55,3 +55,7 @@ Reference sample: Groundspeak Pocket Query GPX (`creator="Groundspeak Pocket Que
 - ZIP Pocket Query bundles may include `*-wpts.gpx`; skip those for cache-table tools.
 
 Checklist for implementation consistency: [files/PARSER_CHECKLIST.md](files/PARSER_CHECKLIST.md).
+
+## CacheAtlas
+
+CacheAtlas generates printable map roadbooks from GPX or ZIP Pocket Query uploads. Each upload is limited to 100 geocaches; adjust `$maxRoadbookCaches` near the top of [gpxroadbook.php](gpxroadbook.php) to change the limit.

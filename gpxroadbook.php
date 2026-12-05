@@ -4,6 +4,9 @@ require_once __DIR__ . '/includes/gpx_helpers.php';
 require_once __DIR__ . '/includes/gpx_format_helpers.php';
 require_once __DIR__ . '/includes/roadbook_helpers.php';
 
+// Maximum geocaches per CacheAtlas upload; adjust this value to change the cap.
+$maxRoadbookCaches = 100;
+
 $extraHeadHtml = <<<'HTML'
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@6.18.0/dist/maplibre-gl.css">
   <style>
@@ -348,7 +351,6 @@ renderPageStart(array(
 ));
 
 $messages = array();
-$maxRoadbookCaches = 100;
 $processedCaches = array();
 $uploadedFileTitle = '';
 
