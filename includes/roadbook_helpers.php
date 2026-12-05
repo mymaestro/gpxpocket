@@ -191,7 +191,12 @@ if (!function_exists('gpxRoadbookConsecutiveDnfWarning')) {
 }
 
 if (!function_exists('gpxRoadbookParseGpxNode')) {
-    function gpxRoadbookParseGpxNode($xml, $maxCaches = 50) {
+    function gpxRoadbookParseGpxNode($xml, $maxCaches = 50, &$totalCaches = null) {
+        $countAllCaches = func_num_args() >= 3;
+        if ($countAllCaches) {
+            $totalCaches = 0;
+        }
+
         $cacheList = array();
         if (!$xml || !isset($xml->wpt)) {
             return $cacheList;
@@ -214,6 +219,15 @@ if (!function_exists('gpxRoadbookParseGpxNode')) {
             $cacheNode = $cacheInfo->cache;
             if (!$cacheNode) {
                 continue;
+            }
+
+            if ($countAllCaches) {
+                $totalCaches++;
+                if (count($cacheList) >= $maxCaches) {
+                    continue;
+                }
+            } elseif (count($cacheList) >= $maxCaches) {
+                break;
             }
 
             $logs = array();
@@ -246,7 +260,7 @@ if (!function_exists('gpxRoadbookParseGpxNode')) {
             );
 
             $cacheList[] = $cache;
-            if (count($cacheList) >= $maxCaches) {
+            if (!$countAllCaches && count($cacheList) >= $maxCaches) {
                 break;
             }
         }
